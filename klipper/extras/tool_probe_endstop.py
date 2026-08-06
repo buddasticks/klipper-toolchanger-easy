@@ -4,6 +4,21 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 from . import probe
+from . import manual_probe
+
+# Helper class to provide probe offsets interface for ToolProbeEndstop
+class ToolProbeOffsetsHelper:
+    def __init__(self, tool_probe_endstop):
+        self.tool_probe_endstop = tool_probe_endstop
+
+    def get_offsets(self, gcmd=None):
+        return self.tool_probe_endstop.get_offsets(gcmd)
+
+    def create_probe_result(self, test_pos):
+        x_offset, y_offset, z_offset = self.tool_probe_endstop.get_offsets()
+        return manual_probe.ProbeResult(
+            test_pos[0]+x_offset, test_pos[1]+y_offset,
+            test_pos[2]-z_offset, test_pos[0], test_pos[1], test_pos[2])
 
 # Virtual endstop, using a tool attached Z probe in a toolchanger setup.
 # Tool endstop change may be done either via SET_ACTIVE_TOOL_PROBE TOOL=99
@@ -14,13 +29,14 @@ class ToolProbeEndstop:
         self.reactor = self.printer.get_reactor()
         self.name = config.get_name()
         self.tool_probes = {}
-        self.last_query = {} # map from tool number to endstop state
+        self.last_query = {}  # map from tool number to endstop state
         self.active_probe = None
         self.active_tool_number = -1
         self.gcode_macro = self.printer.load_object(config, 'gcode_macro')
         self.crash_detection_active = False
         self.crash_lasttime = 0.
         self.mcu_probe = EndstopRouter(self.printer)
+        self.probe_offsets = ToolProbeOffsetsHelper(self)
         self.param_helper = probe.ProbeParameterHelper(config)
         self.cmd_helper = probe.ProbeCommandHelper(config, self,
                                                    self.mcu_probe.query_endstop)
@@ -32,22 +48,28 @@ class ToolProbeEndstop:
 
         # Emulate the probe object, since others rely on this.
         if self.printer.lookup_object('probe', default=None):
-            raise self.printer.config_error('Cannot have both [probe] and [tool_probe_endstop].')
+            raise self.printer.config_error(
+                'Cannot have both [probe] and [tool_probe_endstop].')
         self.printer.add_object('probe', self)
 
         self.crash_mintime = config.getfloat('crash_mintime', 0.5, above=0.)
-        self.crash_gcode = self.gcode_macro.load_template(config, 'crash_gcode', '')
+        self.crash_gcode = self.gcode_macro.load_template(
+            config, 'crash_gcode', '')
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         # Register PROBE/QUERY_PROBE commands
         self.gcode = self.printer.lookup_object('gcode')
-        self.gcode.register_command('SET_ACTIVE_TOOL_PROBE', self.cmd_SET_ACTIVE_TOOL_PROBE,
+        self.gcode.register_command('SET_ACTIVE_TOOL_PROBE',
+                                    self.cmd_SET_ACTIVE_TOOL_PROBE,
                                     desc=self.cmd_SET_ACTIVE_TOOL_PROBE_help)
-        self.gcode.register_command('DETECT_ACTIVE_TOOL_PROBE', self.cmd_DETECT_ACTIVE_TOOL_PROBE,
+        self.gcode.register_command('DETECT_ACTIVE_TOOL_PROBE',
+                                    self.cmd_DETECT_ACTIVE_TOOL_PROBE,
                                     desc=self.cmd_DETECT_ACTIVE_TOOL_PROBE_help)
-        self.gcode.register_command('START_TOOL_PROBE_CRASH_DETECTION', self.cmd_START_TOOL_PROBE_CRASH_DETECTION,
+        self.gcode.register_command('START_TOOL_PROBE_CRASH_DETECTION',
+                                    self.cmd_START_TOOL_PROBE_CRASH_DETECTION,
                                     desc=self.cmd_START_TOOL_PROBE_CRASH_DETECTION_help)
-        self.gcode.register_command('STOP_TOOL_PROBE_CRASH_DETECTION', self.cmd_STOP_TOOL_PROBE_CRASH_DETECTION,
+        self.gcode.register_command('STOP_TOOL_PROBE_CRASH_DETECTION',
+                                    self.cmd_STOP_TOOL_PROBE_CRASH_DETECTION,
                                     desc=self.cmd_STOP_TOOL_PROBE_CRASH_DETECTION_help)
 
     def _handle_connect(self):
@@ -70,8 +92,9 @@ class ToolProbeEndstop:
         raise self.printer.command_error("No active tool probe")
 
     def add_probe(self, config, tool_probe):
-        if (tool_probe.tool in self.tool_probes):
-            raise config.error("Duplicate tool probe nr: %s" % (tool_probe.tool,))
+        if tool_probe.tool in self.tool_probes:
+            raise config.error(
+                "Duplicate tool probe nr: %s" % (tool_probe.tool,))
         self.tool_probes[tool_probe.tool] = tool_probe
         self.mcu_probe.add_mcu(tool_probe.mcu_probe)
 
@@ -98,43 +121,49 @@ class ToolProbeEndstop:
         return candidates
 
     def _describe_tool_detection_issue(self, candidates):
-        if len(candidates) == 1 :
+        if len(candidates) == 1:
             return 'OK'
         elif len(candidates) == 0:
             return "All probes triggered"
         else:
-            return  "Multiple probes not triggered: %s" % map(lambda p: p.name, candidates)
+            return "Multiple probes not triggered: %s" % map(
+                lambda p: p.name, candidates)
 
     def _ensure_active_tool_or_fail(self, gcode):
         if self.active_probe:
             return
         active_tools = self._query_open_tools()
-        if len(active_tools) != 1 :
-            raise gcode.error(self._describe_tool_detection_issue(active_tools))
+        if len(active_tools) != 1:
+            raise gcode.error(
+                self._describe_tool_detection_issue(active_tools))
         self.set_active_probe(active_tools[0])
 
     def _detect_active_tool(self):
         active_tools = self._query_open_tools()
-        if len(active_tools) == 1 :
+        if len(active_tools) == 1:
             self.set_active_probe(active_tools[0])
 
-    cmd_SET_ACTIVE_TOOL_PROBE_help = "Set the tool probe that will act as the Z endstop."
+    cmd_SET_ACTIVE_TOOL_PROBE_help = (
+        "Set the tool probe that will act as the Z endstop.")
     def cmd_SET_ACTIVE_TOOL_PROBE(self, gcmd):
         probe_nr = gcmd.get_int("T")
-        if (probe_nr not in self.tool_probes):
-            raise gcmd.error("SET_ACTIVE_TOOL_PROBE no tool probe for tool %d" % (probe_nr))
+        if probe_nr not in self.tool_probes:
+            raise gcmd.error(
+                "SET_ACTIVE_TOOL_PROBE no tool probe for tool %d" % (probe_nr,))
         self.set_active_probe(self.tool_probes[probe_nr])
 
-    cmd_DETECT_ACTIVE_TOOL_PROBE_help = "Detect which tool is active by identifying a probe that is NOT triggered"
+    cmd_DETECT_ACTIVE_TOOL_PROBE_help = (
+        "Detect which tool is active by identifying a probe that is NOT triggered")
     def cmd_DETECT_ACTIVE_TOOL_PROBE(self, gcmd):
         active_tools = self._query_open_tools()
-        if len(active_tools) == 1 :
+        if len(active_tools) == 1:
             active = active_tools[0]
-            gcmd.respond_info("Found active tool probe: %s" % (active.name))
+            gcmd.respond_info("Found active tool probe: %s" % (active.name,))
             self.set_active_probe(active)
         else:
             self.set_active_probe(None)
-            gcmd.respond_info(self._describe_tool_detection_issue(active_tools))
+            gcmd.respond_info(
+                self._describe_tool_detection_issue(active_tools))
 
     def get_status(self, eventtime):
         status = self.cmd_helper.get_status(eventtime)
@@ -142,9 +171,12 @@ class ToolProbeEndstop:
         status['active_tool_number'] = self.active_tool_number
         if self.active_probe:
             status['active_tool_probe'] = self.active_probe.name
-            status['active_tool_probe_x_offset'] = self.active_probe.get_offsets()[0]
-            status['active_tool_probe_y_offset'] = self.active_probe.get_offsets()[1]
-            status['active_tool_probe_z_offset'] = self.active_probe.get_offsets()[2]
+            status['active_tool_probe_x_offset'] = \
+                self.active_probe.get_offsets()[0]
+            status['active_tool_probe_y_offset'] = \
+                self.active_probe.get_offsets()[1]
+            status['active_tool_probe_z_offset'] = \
+                self.active_probe.get_offsets()[2]
         else:
             status['active_tool_probe'] = None
             status['active_tool_probe_x_offset'] = 0.0
@@ -152,23 +184,27 @@ class ToolProbeEndstop:
             status['active_tool_probe_z_offset'] = 0.0
         return status
 
-    cmd_START_TOOL_PROBE_CRASH_DETECTION_help = "Start detecting tool crashes"
+    cmd_START_TOOL_PROBE_CRASH_DETECTION_help = (
+        "Start detecting tool crashes")
     def cmd_START_TOOL_PROBE_CRASH_DETECTION(self, gcmd):
-        # Detect waits until previous print moves are finished to detect the triggers
+        # Detect waits until previous print moves are finished
         self.cmd_DETECT_ACTIVE_TOOL_PROBE(gcmd)
         expected_tool_number = gcmd.get_int("T", self.active_tool_number)
-
         if expected_tool_number is None:
-            raise gcmd.error("Cannot start probe crash detection - no active tool")
+            raise gcmd.error(
+                "Cannot start probe crash detection - no active tool")
         if expected_tool_number != self.active_tool_number:
-            raise gcmd.error("Cannot start probe crash detection - expected tool not active")
+            raise gcmd.error(
+                "Cannot start probe crash detection - expected tool not active")
         self.crash_lasttime = 0.
         self.crash_detection_active = True
 
-    cmd_STOP_TOOL_PROBE_CRASH_DETECTION_help = "Stop detecting tool crashes"
+    cmd_STOP_TOOL_PROBE_CRASH_DETECTION_help = (
+        "Stop detecting tool crashes")
     def cmd_STOP_TOOL_PROBE_CRASH_DETECTION(self, gcmd):
         # Clear when current print queue is finished
-        self.toolhead.register_lookahead_callback(lambda _: self.stop_crash_detection())
+        self.toolhead.register_lookahead_callback(
+            lambda _: self.stop_crash_detection())
 
     def stop_crash_detection(self):
         self.crash_lasttime = 0.
@@ -181,8 +217,9 @@ class ToolProbeEndstop:
             return
         if is_triggered:
             self.crash_lasttime = eventtime
-            self.reactor.register_callback(lambda _: self._probe_triggered_delayed(eventtime),
-                                           eventtime + self.crash_mintime)
+            self.reactor.register_callback(
+                lambda _: self._probe_triggered_delayed(eventtime),
+                eventtime + self.crash_mintime)
         else:
             self.crash_lasttime = 0.
 
@@ -214,16 +251,20 @@ class EndstopRouter:
         self._steppers.append(stepper)
         for m in self._mcus:
             m.add_stepper(stepper)
+
     def get_steppers(self):
         return list(self._steppers)
 
     def query_endstop(self, print_time):
         if not self.active_mcu:
-            raise self.printer.command_error("Cannot query endstop - no active tool probe.")
+            raise self.printer.command_error(
+                "Cannot query endstop - no active tool probe.")
         return self.active_mcu.query_endstop(print_time)
+
     def start_probe_session(self, gcmd):
         if not self.active_mcu:
-            raise self.printer.command_error("Cannot start probe session - no active tool probe.")
+            raise self.printer.command_error(
+                "Cannot start probe session - no active tool probe.")
         return self.active_mcu.start_probe_session(gcmd)
 
 def load_config(config):
