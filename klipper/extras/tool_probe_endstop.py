@@ -40,7 +40,19 @@ class ToolProbeEndstop:
         self.param_helper = probe.ProbeParameterHelper(config)
         self.homing_helper = probe.HomingViaProbeHelper(config, self.mcu_probe, self.probe_offsets, self.param_helper)
         self.probe_session = probe.ProbeSessionHelper(config, self.param_helper, self.homing_helper.start_probe_session)
-        self.cmd_helper = probe.ProbeCommandHelper(config, self, self.mcu_probe.query_endstop)
+        self.cmd_helper = probe.ProbeCommandHelper(config, self,
+                                                   self.mcu_probe.query_endstop)
+        # Current Klipper only uses position_endstop to identify virtual
+        # probe homing. The active probe session supplies the actual offset.
+        probe.HomingViaProbeHelper(config, 0.0, self.mcu_probe.query_endstop)
+        self.probe_session = probe.SampleAveragingHelper(
+            config, self.param_helper, self.mcu_probe.start_probe_session)self.cmd_helper = probe.ProbeCommandHelper(config, self,
+                                                   self.mcu_probe.query_endstop)
+        # Current Klipper only uses position_endstop to identify virtual
+        # probe homing. The active probe session supplies the actual offset.
+        probe.HomingViaProbeHelper(config, 0.0, self.mcu_probe.query_endstop)
+        self.probe_session = probe.SampleAveragingHelper(
+            config, self.param_helper, self.mcu_probe.start_probe_session)
 
         # Emulate the probe object, since others rely on this.
         if self.printer.lookup_object('probe', default=None):
