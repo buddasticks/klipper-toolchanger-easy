@@ -12,9 +12,12 @@ class ToolProbe:
         self.tool = config.getint('tool')
         self.printer = config.get_printer()
         self.name = config.get_name()
-        self.mcu_probe = probe.ProbeEndstopWrapper(config)
         self.probe_offsets = probe.ProbeOffsetsHelper(config)
-        self.probe_session = ProbeSessionHelper(config, self.mcu_probe, self.probe_offsets)
+        self.param_helper = probe.ProbeParameterHelper(config)
+        self.mcu_probe = probe.ProbeEndstopWrapper(
+            config, self.probe_offsets, self.param_helper)
+        self.probe_session = probe.SampleAveragingHelper(
+            config, self.param_helper, self.mcu_probe.start_probe_session)
 
         # Crash detection stuff
         pin = config.get('pin')
@@ -23,7 +26,7 @@ class ToolProbe:
         ppins.allow_multi_use_pin(pin.replace('^', '').replace('!', ''))
         buttons.register_buttons([pin], self._button_handler)
 
-        #Register with the endstop
+        # Register with the endstop
         self.endstop = self.printer.load_object(config, "tool_probe_endstop")
         self.endstop.add_probe(config, self)
 
@@ -31,11 +34,14 @@ class ToolProbe:
         self.endstop.note_probe_triggered(self, eventtime, is_triggered)
 
     def get_probe_params(self, gcmd=None):
-        return self.probe_session.get_probe_params(gcmd)
+        return self.param_helper.get_probe_params(gcmd)
     def get_offsets(self, gcmd=None):
         return self.probe_offsets.get_offsets(gcmd)
     def start_probe_session(self, gcmd):
         return self.probe_session.start_probe_session(gcmd)
+
+def load_config_prefix(config):
+    return ToolProbe(config)
 
 # Helper to track multiple probe attempts in a single command
 class ProbeSessionHelper:
